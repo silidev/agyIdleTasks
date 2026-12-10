@@ -1,0 +1,15 @@
+{
+    "enabled": true,
+    "dryRun": false,
+    "tasksFilePath": "C:\\path\\to\\idle-tasks.md",
+    "idleMinutes": 5,
+    "checkIntervalMinutes": 2,
+    "maxAudioPeak": 0.01,
+    "agyCommand": "agy",
+    "agyModel": "",
+    "agyMode": "auto",
+    "dangerouslySkipPermissions": true,
+    "maxRunMinutes": 45,
+    "notifyOnPause": true,
+    "logMaxLines": 1000
+}

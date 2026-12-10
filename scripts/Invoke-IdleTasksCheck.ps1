@@ -1,0 +1,118 @@
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'NativeSensors.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'TaskQueue.psm1') -Force
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$config = Get-AgyIdleTasksConfig -RepoRoot $repoRoot
+
+if (-not [bool]$config.enabled) {
+    exit 0
+}
+
+$tasksPath = [string]$config.tasksFilePath
+if ([string]::IsNullOrWhiteSpace($tasksPath) -or -not (Test-Path -LiteralPath $tasksPath)) {
+    exit 0
+}
+
+# Fast-path: exit with 0 overhead when there are no open tasks.
+$openTasks = @(Get-OpenIdleTasks -Path $tasksPath)
+if ($openTasks.Count -eq 0) {
+    exit 0
+}
+
+$stateDir = Get-AgyIdleTasksStateDir
+$runStatePath = Join-Path $stateDir 'run-state.json'
+
+$decision = Invoke-WithStateLock -Action {
+    $isRunning = $false
+    if (Test-Path -LiteralPath $runStatePath) {
+        try {
+            $state = Get-Content -LiteralPath $runStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $startedUtc = [datetime]::Parse($state.startedUtc).ToUniversalTime()
+            $ageMinutes = ((Get-Date).ToUniversalTime() - $startedUtc).TotalMinutes
+            $proc = Get-Process -Id ([int]$state.pid) -ErrorAction SilentlyContinue
+            if ($null -ne $proc -and $ageMinutes -lt ([double]$config.maxRunMinutes + 10)) {
+                $isRunning = $true
+            } else {
+                Remove-Item -LiteralPath $runStatePath -Force -ErrorAction SilentlyContinue
+            }
+        } catch {
+            Remove-Item -LiteralPath $runStatePath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $locked = Test-IsSessionLocked
+    $idleMin = Get-UserIdleMinutes
+    $audioPeak = Get-MasterAudioPeak
+
+    $eval = Test-ShouldRunIdleTasks `
+        -Config $config `
+        -OpenTaskCount $openTasks.Count `
+        -IsSessionLocked $locked `
+        -IdleMinutes $idleMin `
+        -AudioPeak $audioPeak `
+        -IsAlreadyRunning $isRunning
+
+    if ($eval.ShouldRun -and -not [bool]$config.dryRun) {
+        $payload = @{
+            pid        = $PID
+            startedUtc = (Get-Date).ToUniversalTime().ToString('o')
+        } | ConvertTo-Json
+        Set-Content -LiteralPath $runStatePath -Value $payload -Encoding UTF8
+    }
+
+    return [pscustomobject]@{
+        ShouldRun = $eval.ShouldRun
+        Reason    = $eval.Reason
+        IdleMin   = $idleMin
+        AudioPeak = [math]::Round($audioPeak, 4)
+        TaskCount = $openTasks.Count
+    }
+}
+
+if (-not $decision.ShouldRun) {
+    Write-AgyIdleLog -Message "Skip ($($decision.Reason)): tasks=$($decision.TaskCount) idle=$($decision.IdleMin)m audio=$($decision.AudioPeak)" -MaxLines ([int]$config.logMaxLines)
+    exit 0
+}
+
+if ([bool]$config.dryRun) {
+    Write-AgyIdleLog -Message "DryRun ready: tasks=$($decision.TaskCount) idle=$($decision.IdleMin)m audio=$($decision.AudioPeak)" -MaxLines ([int]$config.logMaxLines)
+    exit 0
+}
+
+$returnCheckScript = Join-Path $PSScriptRoot 'Test-UserReturned.ps1'
+$notifyFlag = if ([bool]$config.notifyOnPause) { ' -Notify' } else { '' }
+$prompt = @"
+Process the open tasks (`- [ ] ...` under `## Offen` / `## Open`) in "$tasksPath" one by one.
+Before starting each task (and before each subsequent task), run:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$returnCheckScript"$notifyFlag
+If that command exits with a non-zero exit code (the user returned to the PC), stop immediately without starting the next task.
+After completing a task, mark it `- [x]` and move it under `## Erledigt` (with today's date and a brief outcome).
+"@
+
+try {
+    Write-AgyIdleLog -Message "Starting agy run: tasks=$($decision.TaskCount) idle=$($decision.IdleMin)m audio=$($decision.AudioPeak)" -MaxLines ([int]$config.logMaxLines)
+    $agyArgs = @('--print', '--mode', [string]$config.agyMode)
+    if ([bool]$config.dangerouslySkipPermissions) {
+        $agyArgs += '--dangerously-skip-permissions'
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$config.agyModel)) {
+        $agyArgs += @('--model', [string]$config.agyModel)
+    }
+    $agyArgs += $prompt
+
+    $output = & ([string]$config.agyCommand) @agyArgs 2>&1
+    $exitCode = $LASTEXITCODE
+    Write-AgyIdleLog -Message "Finished agy run (exit=$exitCode)." -MaxLines ([int]$config.logMaxLines)
+    if ($exitCode -ne 0 -and $output) {
+        $snippet = (($output | Select-Object -First 5) -join ' | ')
+        Write-AgyIdleLog -Message "agy output: $snippet" -MaxLines ([int]$config.logMaxLines)
+    }
+} finally {
+    Invoke-WithStateLock -Action {
+        Remove-Item -LiteralPath $runStatePath -Force -ErrorAction SilentlyContinue
+    } | Out-Null
+}
