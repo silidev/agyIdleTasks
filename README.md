@@ -2,6 +2,10 @@
 
 Automatically runs queued Antigravity tasks from a Markdown checklist when you step away from your Windows PC.
 
+## Motivation
+
+Many background or research tasks are easiest to queue up and let Antigravity handle while you are away from your desk — without burning tokens or interrupting you while you are actively working or watching a video. `agyIdleTasks` checks idle time, lock state, and audio activity locally before starting queued tasks, and pauses cleanly as soon as you return.
+
 ## How It Works
 
 1. Add tasks as `- [ ] <task>` under `## Offen` (or `## Open`) in your configured `tasksFilePath` Markdown file.
@@ -24,3 +28,7 @@ Automatically runs queued Antigravity tasks from a Markdown checklist when you s
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Uninstall-Task.ps1"
    ```
+
+## Tested Environment
+
+Tested on Windows 10 Pro (build 19045) with Windows PowerShell 5.1.
