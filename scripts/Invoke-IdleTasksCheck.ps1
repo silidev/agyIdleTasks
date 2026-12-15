@@ -85,12 +85,13 @@ if ([bool]$config.dryRun) {
 
 $returnCheckScript = Join-Path $PSScriptRoot 'Test-UserReturned.ps1'
 $notifyFlag = if ([bool]$config.notifyOnPause) { ' -Notify' } else { '' }
+$doneTasksPath = Join-Path (Split-Path -Parent $tasksPath) "$([System.IO.Path]::GetFileNameWithoutExtension($tasksPath))-done.md"
 $prompt = @"
 Process the open tasks (`- [ ] ...` under `## Offen` / `## Open`) in "$tasksPath" one by one.
 Before starting each task (and before each subsequent task), run:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$returnCheckScript"$notifyFlag
 If that command exits with a non-zero exit code (the user returned to the PC), stop immediately without starting the next task.
-After completing a task, mark it `- [x]` and move it under `## Erledigt` (with today's date and a brief outcome).
+After completing a task, remove it from "$tasksPath", append it as `- [x] (YYYY-MM-DD) ...` (with today's date and a brief outcome) to "$doneTasksPath", and delete any entries in "$doneTasksPath" older than 7 days.
 "@
 
 try {
