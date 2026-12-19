@@ -74,16 +74,62 @@ function Test-ShouldRunIdleTasksBranches {
 
     $rRunning = Test-ShouldRunIdleTasks -Config $cfg -OpenTaskCount 2 -IsSessionLocked $false -IdleMinutes 6.0 -AudioPeak 0.0 -IsAlreadyRunning $true
     Assert-Equals -TestName 'Test-ShouldRun_Running' -Expected 'already-running' -Actual $rRunning.Reason
+
+    $rBusy = Test-ShouldRunIdleTasks -Config $cfg -OpenTaskCount 2 -IsSessionLocked $false -IdleMinutes 6.0 -AudioPeak 0.0 -IsAlreadyRunning $false -IsSystemLoadIdle $false
+    Assert-Equals -TestName 'Test-ShouldRun_SystemBusy' -Expected 'system-busy' -Actual $rBusy.Reason
+
+    $cfgLockedOk = [pscustomobject]@{
+        enabled         = $true
+        idleMinutes     = 5
+        maxAudioPeak    = 0.01
+        allowWhenLocked = $true
+    }
+    $rLockedOk = Test-ShouldRunIdleTasks -Config $cfgLockedOk -OpenTaskCount 2 -IsSessionLocked $true -IdleMinutes 6.0 -AudioPeak 0.0 -IsAlreadyRunning $false
+    Assert-Equals -TestName 'Test-ShouldRun_AllowLocked' -Expected $true -Actual $rLockedOk.ShouldRun
+}
+
+function Test-IdleAlertThresholds {
+    $tmp = Join-Path $env:TEMP "agyIdleTasks-alert-$([guid]::NewGuid().ToString('N')).json"
+    try {
+        Set-Content -LiteralPath $tmp -Value '{"cpuMinPercent":55.0,"diskMinPercent":45.0,"durationSeconds":30}' -Encoding UTF8
+        $cfg = [pscustomobject]@{
+            useIdleAlertThresholds  = $true
+            idleAlertConfigPath     = $tmp
+            maxCpuPercent           = 70.0
+            maxDiskPercent          = 70.0
+            loadIdleDurationSeconds = 60
+        }
+        $res = Get-IdleAlertThresholds -Config $cfg
+        Assert-Equals -TestName 'Test-Thresholds_Cpu' -Expected 55.0 -Actual $res.MaxCpuPercent
+        Assert-Equals -TestName 'Test-Thresholds_Disk' -Expected 45.0 -Actual $res.MaxDiskPercent
+        Assert-Equals -TestName 'Test-Thresholds_Duration' -Expected 30 -Actual $res.DurationSeconds
+
+        $cfgMissing = [pscustomobject]@{
+            useIdleAlertThresholds  = $true
+            idleAlertConfigPath     = "$tmp.missing"
+            maxCpuPercent           = 65.0
+            maxDiskPercent          = 75.0
+            loadIdleDurationSeconds = 45
+        }
+        $resFallback = Get-IdleAlertThresholds -Config $cfgMissing
+        Assert-Equals -TestName 'Test-Thresholds_FallbackCpu' -Expected 65.0 -Actual $resFallback.MaxCpuPercent
+        Assert-Equals -TestName 'Test-Thresholds_FallbackDisk' -Expected 75.0 -Actual $resFallback.MaxDiskPercent
+        Assert-Equals -TestName 'Test-Thresholds_FallbackDuration' -Expected 45 -Actual $resFallback.DurationSeconds
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Test-ConfigLoads {
     $cfg = Get-AgyIdleTasksConfig -RepoRoot $repoRoot
     Assert-Equals -TestName 'Test-Config_IdleMinutes' -Expected 5 -Actual ([int]$cfg.idleMinutes)
     Assert-Equals -TestName 'Test-Config_Interval' -Expected 2 -Actual ([int]$cfg.checkIntervalMinutes)
+    Assert-Equals -TestName 'Test-Config_AllowLocked' -Expected $true -Actual ([bool]$cfg.allowWhenLocked)
 }
 
 Test-GetOpenIdleTasks
 Test-ShouldRunIdleTasksBranches
+Test-IdleAlertThresholds
 Test-ConfigLoads
 
 Write-Output "Tests finished: Passed=$($script:Passed), Failed=$($script:Failed)"

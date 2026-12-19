@@ -26,6 +26,12 @@ function Get-AgyIdleTasksConfig {
         idleMinutes                = 5
         checkIntervalMinutes       = 2
         maxAudioPeak               = 0.01
+        allowWhenLocked            = $true
+        useIdleAlertThresholds     = $true
+        idleAlertConfigPath        = ''
+        maxCpuPercent              = 70.0
+        maxDiskPercent             = 70.0
+        loadIdleDurationSeconds    = 60
         agyCommand                 = 'agy'
         agyModel                   = ''
         agyMode                    = 'auto'
@@ -103,4 +109,51 @@ function Invoke-WithStateLock {
     }
 }
 
-Export-ModuleMember -Function Get-AgyIdleTasksStateDir, Get-AgyIdleTasksConfig, Write-AgyIdleLog, Invoke-WithStateLock
+function Get-IdleAlertThresholds {
+    <#
+    .SYNOPSIS
+    Reads CPU/Disk idle thresholds from IdleAlert's config.json with fallback to agyIdleTasks config defaults.
+    #>
+    param([Parameter(Mandatory)][psobject]$Config)
+
+    $maxCpu = [double]$Config.maxCpuPercent
+    $maxDisk = [double]$Config.maxDiskPercent
+    $duration = [int]$Config.loadIdleDurationSeconds
+    $source = 'agyIdleTasks'
+
+    if ([bool]$Config.useIdleAlertThresholds) {
+        $alertPath = [string]$Config.idleAlertConfigPath
+        if ([string]::IsNullOrWhiteSpace($alertPath)) {
+            $alertPath = Join-Path $env:LOCALAPPDATA 'IdleAlert\config.json'
+        }
+        if (Test-Path -LiteralPath $alertPath) {
+            try {
+                $alert = Get-Content -LiteralPath $alertPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($alert.PSObject.Properties.Name -contains 'cpuMinPercent') {
+                    $maxCpu = [double]$alert.cpuMinPercent
+                } elseif ($alert.PSObject.Properties.Name -contains 'cpuMaxPercent') {
+                    $maxCpu = [double]$alert.cpuMaxPercent
+                }
+                if ($alert.PSObject.Properties.Name -contains 'diskMinPercent') {
+                    $maxDisk = [double]$alert.diskMinPercent
+                } elseif ($alert.PSObject.Properties.Name -contains 'diskMaxPercent') {
+                    $maxDisk = [double]$alert.diskMaxPercent
+                }
+                if ($alert.PSObject.Properties.Name -contains 'durationSeconds') {
+                    $duration = [int]$alert.durationSeconds
+                }
+                $source = $alertPath
+            } catch {
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        MaxCpuPercent   = $maxCpu
+        MaxDiskPercent  = $maxDisk
+        DurationSeconds = [math]::Max(1, $duration)
+        Source          = $source
+    }
+}
+
+Export-ModuleMember -Function Get-AgyIdleTasksStateDir, Get-AgyIdleTasksConfig, Get-IdleAlertThresholds, Write-AgyIdleLog, Invoke-WithStateLock

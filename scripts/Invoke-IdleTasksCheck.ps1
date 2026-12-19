@@ -26,23 +26,59 @@ if ($openTasks.Count -eq 0) {
 $stateDir = Get-AgyIdleTasksStateDir
 $runStatePath = Join-Path $stateDir 'run-state.json'
 
-$decision = Invoke-WithStateLock -Action {
-    $isRunning = $false
-    if (Test-Path -LiteralPath $runStatePath) {
-        try {
-            $state = Get-Content -LiteralPath $runStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
-            $startedUtc = [datetime]::Parse($state.startedUtc).ToUniversalTime()
-            $ageMinutes = ((Get-Date).ToUniversalTime() - $startedUtc).TotalMinutes
-            $proc = Get-Process -Id ([int]$state.pid) -ErrorAction SilentlyContinue
-            if ($null -ne $proc -and $ageMinutes -lt ([double]$config.maxRunMinutes + 10)) {
-                $isRunning = $true
-            } else {
-                Remove-Item -LiteralPath $runStatePath -Force -ErrorAction SilentlyContinue
-            }
-        } catch {
-            Remove-Item -LiteralPath $runStatePath -Force -ErrorAction SilentlyContinue
-        }
+function Test-RunStateActive {
+    param([string]$Path, [double]$MaxRunMinutes)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $false
     }
+    try {
+        $state = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $startedUtc = [datetime]::Parse($state.startedUtc).ToUniversalTime()
+        $ageMinutes = ((Get-Date).ToUniversalTime() - $startedUtc).TotalMinutes
+        $proc = Get-Process -Id ([int]$state.pid) -ErrorAction SilentlyContinue
+        if ($null -ne $proc -and $ageMinutes -lt ($MaxRunMinutes + 10)) {
+            return $true
+        }
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    } catch {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    }
+    return $false
+}
+
+$preLocked = Test-IsSessionLocked
+$preIdleMin = Get-UserIdleMinutes
+$preAudioPeak = Get-MasterAudioPeak
+$preRunning = Test-RunStateActive -Path $runStatePath -MaxRunMinutes ([double]$config.maxRunMinutes)
+
+$preEval = Test-ShouldRunIdleTasks `
+    -Config $config `
+    -OpenTaskCount $openTasks.Count `
+    -IsSessionLocked $preLocked `
+    -IdleMinutes $preIdleMin `
+    -AudioPeak $preAudioPeak `
+    -IsAlreadyRunning $preRunning
+
+if (-not $preEval.ShouldRun) {
+    Write-AgyIdleLog -Message "Skip ($($preEval.Reason)): tasks=$($openTasks.Count) idle=${preIdleMin}m audio=$([math]::Round($preAudioPeak, 4))" -MaxLines ([int]$config.logMaxLines)
+    exit 0
+}
+
+if ([bool]$config.useIdleAlertThresholds) {
+    $thresholds = Get-IdleAlertThresholds -Config $config
+    $loadResult = Test-SystemLoadIdle `
+        -MaxCpuPercent $thresholds.MaxCpuPercent `
+        -MaxDiskPercent $thresholds.MaxDiskPercent `
+        -DurationSeconds $thresholds.DurationSeconds `
+        -MinUserIdleMinutes ([double]$config.idleMinutes)
+    if (-not $loadResult.IsIdle) {
+        Write-AgyIdleLog -Message "Skip ($($loadResult.Reason)): tasks=$($openTasks.Count) cpu=$($loadResult.CpuPercent)% disk=$($loadResult.DiskPercent)%" -MaxLines ([int]$config.logMaxLines)
+        exit 0
+    }
+}
+
+$decision = Invoke-WithStateLock -Action {
+    $isRunning = Test-RunStateActive -Path $runStatePath -MaxRunMinutes ([double]$config.maxRunMinutes)
 
     $locked = Test-IsSessionLocked
     $idleMin = Get-UserIdleMinutes
@@ -54,7 +90,8 @@ $decision = Invoke-WithStateLock -Action {
         -IsSessionLocked $locked `
         -IdleMinutes $idleMin `
         -AudioPeak $audioPeak `
-        -IsAlreadyRunning $isRunning
+        -IsAlreadyRunning $isRunning `
+        -IsSystemLoadIdle $true
 
     if ($eval.ShouldRun -and -not [bool]$config.dryRun) {
         $payload = @{

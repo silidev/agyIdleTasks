@@ -4,9 +4,9 @@ Architecture, module map, and platform constraints for `agyIdleTasks`:
 
 ## Module & Script Map
 
-- `scripts/Config.psm1`: Loads `config.json` (fallback `config.example.json`), manages `%LOCALAPPDATA%\agyIdleTasks`, writes trimmed logs (`agyIdleTasks.log`), and provides `Invoke-WithStateLock` (`Local\agyIdleTasks_StateMutex`).
-- `scripts/NativeSensors.psm1`: P/Invoke + COM sensors (`GetLastInputInfo`, `OpenInputDesktop` + `LogonUI` lock check, `IAudioMeterInformation::GetPeakValue`).
-- `scripts/TaskQueue.psm1`: `Get-OpenIdleTasks` (`- [ ] ...` under `## Offen` / `## Open`) and pure `Test-ShouldRunIdleTasks` evaluator.
+- `scripts/Config.psm1`: Loads `config.json` (fallback `config.example.json`), resolves `IdleAlert` CPU/Disk thresholds via `Get-IdleAlertThresholds` (`%LOCALAPPDATA%\IdleAlert\config.json`), manages `%LOCALAPPDATA%\agyIdleTasks`, writes trimmed logs (`agyIdleTasks.log`), and provides `Invoke-WithStateLock` (`Local\agyIdleTasks_StateMutex`).
+- `scripts/NativeSensors.psm1`: P/Invoke + COM sensors (`GetLastInputInfo`, `OpenInputDesktop` + `LogonUI` lock check, `IAudioMeterInformation::GetPeakValue`, `GetSystemTimes` + `PdhAddEnglishCounterW` for `Test-SystemLoadIdle`).
+- `scripts/TaskQueue.psm1`: `Get-OpenIdleTasks` (`- [ ] ...` under `## Offen` / `## Open`) and pure `Test-ShouldRunIdleTasks` evaluator (supports `allowWhenLocked` and `IsSystemLoadIdle`).
 - `scripts/Test-UserReturned.ps1`: Exits `1` (and optionally sends a `BurntToast` via `pwsh -NoProfile`) if `Get-UserIdleSeconds < MinIdleSeconds`.
 - `scripts/Invoke-IdleTasksCheck.ps1`: Fast-path scheduled watcher; exits with zero token cost if disabled or queue is empty, otherwise runs `agy --print` under `run-state.json` lock.
 - `scripts/Install-Task.ps1` & `scripts/Uninstall-Task.ps1`: Writes `%LOCALAPPDATA%\agyIdleTasks\Run-Hidden.vbs` (hidden `wscript.exe` wrapper) and registers/unregisters `\agyIdleTasks`.

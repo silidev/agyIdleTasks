@@ -45,7 +45,8 @@ function Test-ShouldRunIdleTasks {
         [Parameter(Mandatory)][bool]$IsSessionLocked,
         [Parameter(Mandatory)][double]$IdleMinutes,
         [Parameter(Mandatory)][double]$AudioPeak,
-        [Parameter(Mandatory)][bool]$IsAlreadyRunning
+        [Parameter(Mandatory)][bool]$IsAlreadyRunning,
+        [bool]$IsSystemLoadIdle = $true
     )
 
     if (-not [bool]$Config.enabled) {
@@ -57,7 +58,8 @@ function Test-ShouldRunIdleTasks {
     if ($IsAlreadyRunning) {
         return [pscustomobject]@{ ShouldRun = $false; Reason = 'already-running' }
     }
-    if ($IsSessionLocked) {
+    $allowLocked = ($Config.PSObject.Properties.Name -contains 'allowWhenLocked') -and [bool]$Config.allowWhenLocked
+    if ($IsSessionLocked -and -not $allowLocked) {
         return [pscustomobject]@{ ShouldRun = $false; Reason = 'session-locked' }
     }
     if ($IdleMinutes -lt [double]$Config.idleMinutes) {
@@ -65,6 +67,9 @@ function Test-ShouldRunIdleTasks {
     }
     if ($AudioPeak -gt [double]$Config.maxAudioPeak) {
         return [pscustomobject]@{ ShouldRun = $false; Reason = 'audio-active' }
+    }
+    if (-not $IsSystemLoadIdle) {
+        return [pscustomobject]@{ ShouldRun = $false; Reason = 'system-busy' }
     }
 
     return [pscustomobject]@{ ShouldRun = $true; Reason = 'ready' }
