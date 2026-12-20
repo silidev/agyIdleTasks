@@ -1,7 +1,8 @@
 {
     "enabled": true,
     "dryRun": false,
-    "tasksFilePath": "C:\\path\\to\\idle-tasks.md",
+    "tasksQueueDir": "%LOCALAPPDATA%\\agy-tasks",
+    "tasksFilePath": "",
     "idleMinutes": 5,
     "checkIntervalMinutes": 2,
     "maxAudioPeak": 0.01,

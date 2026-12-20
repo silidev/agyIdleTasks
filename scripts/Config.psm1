@@ -22,6 +22,7 @@ function Get-AgyIdleTasksConfig {
     $defaults = [ordered]@{
         enabled                    = $true
         dryRun                     = $false
+        tasksQueueDir              = '%LOCALAPPDATA%\agy-tasks'
         tasksFilePath              = ''
         idleMinutes                = 5
         checkIntervalMinutes       = 2

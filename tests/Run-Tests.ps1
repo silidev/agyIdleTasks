@@ -7,6 +7,7 @@ $testFileName = Split-Path -Leaf $testFile
 
 Import-Module (Join-Path $repoRoot 'scripts\Config.psm1') -Force
 Import-Module (Join-Path $repoRoot 'scripts\TaskQueue.psm1') -Force
+Import-Module (Join-Path $repoRoot 'scripts\JsonTaskQueue.psm1') -Force
 
 $script:Passed = 0
 $script:Failed = 0
@@ -127,10 +128,68 @@ function Test-ConfigLoads {
     Assert-Equals -TestName 'Test-Config_AllowLocked' -Expected $true -Actual ([bool]$cfg.allowWhenLocked)
 }
 
+function Test-JsonTaskQueue {
+    $qDir = Join-Path $env:TEMP "agy-tasks-test-$([guid]::NewGuid().ToString('N'))"
+    try {
+        $t1 = Add-AgyTask -QueueDir $qDir -Title 'First dual task' -Triggers @('c', 'idle') -Command 'echo 1' -DedupeKey 'key-1'
+        Start-Sleep -Milliseconds 30
+        $t2 = Add-AgyTask -QueueDir $qDir -Title 'Second c-only task' -Triggers @('c') -Command 'echo 2'
+        Start-Sleep -Milliseconds 30
+        $t3 = Add-AgyTask -QueueDir $qDir -Title 'Third cua task' -Triggers @('cua-idle') -Prompt 'do cua'
+
+        $cNewest = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'c' -SortOrder 'Newest')
+        Assert-Equals -TestName 'Test-JsonQueue_C_Count' -Expected 2 -Actual $cNewest.Count
+        Assert-Equals -TestName 'Test-JsonQueue_NewestOrder' -Expected $t2.Id -Actual $cNewest[0].Id
+
+        $idleOldest = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'idle' -SortOrder 'Oldest')
+        Assert-Equals -TestName 'Test-JsonQueue_Idle_Count' -Expected 1 -Actual $idleOldest.Count
+        Assert-Equals -TestName 'Test-JsonQueue_Idle_Id' -Expected $t1.Id -Actual $idleOldest[0].Id
+
+        # Completing via c removes from both c and idle and writes to done/
+        $doneIds = @(Complete-AgyTask -QueueDir $qDir -IdOrKey $t1.Id -CompletedBy 'c' -Outcome 'ran')
+        Assert-Equals -TestName 'Test-JsonQueue_CompleteById_Count' -Expected 1 -Actual $doneIds.Count
+        Assert-Equals -TestName 'Test-JsonQueue_IdleAfterC_Empty' -Expected 0 -Actual (@(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'idle')).Count
+        Assert-Equals -TestName 'Test-JsonQueue_DoneFileExists' -Expected $true -Actual (Test-Path -LiteralPath (Join-Path $qDir "done\$($t1.Id).json"))
+
+        # DedupeKey replacement
+        $d1 = Add-AgyTask -QueueDir $qDir -Title 'Dup v1' -Triggers @('idle') -DedupeKey 'same-key'
+        $d2 = Add-AgyTask -QueueDir $qDir -Title 'Dup v2' -Triggers @('idle', 'c') -DedupeKey 'same-key'
+        $dupOpen = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'idle')
+        Assert-Equals -TestName 'Test-JsonQueue_DedupeCount' -Expected 1 -Actual $dupOpen.Count
+        Assert-Equals -TestName 'Test-JsonQueue_DedupeReplaced' -Expected 'Dup v2' -Actual $dupOpen[0].Title
+
+        # Complete by dedupeKey
+        $doneByKey = @(Complete-AgyTask -QueueDir $qDir -IdOrKey 'same-key' -CompletedBy 'chat')
+        Assert-Equals -TestName 'Test-JsonQueue_CompleteByKey' -Expected $d2.Id -Actual $doneByKey[0]
+
+        # Clear-AgyOpenTasks -Trigger 'c' strips c from ['c','idle'] and deletes ['c']-only
+        $multi = Add-AgyTask -QueueDir $qDir -Title 'Multi' -Triggers @('c', 'idle')
+        $cleared = Clear-AgyOpenTasks -QueueDir $qDir -Trigger 'c'
+        Assert-Equals -TestName 'Test-JsonQueue_ClearC_Affected' -Expected 2 -Actual $cleared
+        Assert-Equals -TestName 'Test-JsonQueue_ClearC_RemainingC' -Expected 0 -Actual (@(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'c')).Count
+        $remIdle = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'idle')
+        Assert-Equals -TestName 'Test-JsonQueue_ClearC_KeptIdle' -Expected 1 -Actual $remIdle.Count
+        Assert-Equals -TestName 'Test-JsonQueue_ClearC_KeptIdleId' -Expected $multi.Id -Actual $remIdle[0].Id
+
+        # Expired done cleanup (>7 days)
+        $doneDir = Join-Path $qDir 'done'
+        $oldFile = Join-Path $doneDir 'old-task.json'
+        $oldJson = @{ id = 'old-task'; completedAt = [DateTimeOffset]::Now.AddDays(-10).ToString('o') } | ConvertTo-Json
+        [System.IO.File]::WriteAllText($oldFile, $oldJson, (New-Object System.Text.UTF8Encoding $false))
+        $pruned = Clear-AgyExpiredDoneTasks -QueueDir $qDir -RetentionDays 7
+        Assert-Equals -TestName 'Test-JsonQueue_PrunedOldDone' -Expected 1 -Actual $pruned
+        Assert-Equals -TestName 'Test-JsonQueue_OldDoneRemoved' -Expected $false -Actual (Test-Path -LiteralPath $oldFile)
+        Assert-Equals -TestName 'Test-JsonQueue_RecentDoneKept' -Expected $true -Actual (Test-Path -LiteralPath (Join-Path $doneDir "$($t1.Id).json"))
+    } finally {
+        Remove-Item -LiteralPath $qDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-GetOpenIdleTasks
 Test-ShouldRunIdleTasksBranches
 Test-IdleAlertThresholds
 Test-ConfigLoads
+Test-JsonTaskQueue
 
 Write-Output "Tests finished: Passed=$($script:Passed), Failed=$($script:Failed)"
 if ($script:Failed -gt 0) {

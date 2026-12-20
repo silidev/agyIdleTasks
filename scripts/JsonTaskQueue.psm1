@@ -1,0 +1,221 @@
+Set-StrictMode -Version Latest
+
+function Resolve-AgyTasksQueueDir {
+    param([string]$QueueDir = '')
+    if ([string]::IsNullOrWhiteSpace($QueueDir)) {
+        return (Join-Path $env:LOCALAPPDATA 'agy-tasks')
+    }
+    return [Environment]::ExpandEnvironmentVariables($QueueDir)
+}
+
+function Write-Utf8NoBom {
+    param([string]$Path, [string]$Text)
+    [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Get-JsonProp {
+    param($Obj, [string]$Name, $Default = '')
+    if ($null -ne $Obj -and ($Obj.PSObject.Properties.Name -contains $Name) -and $null -ne $Obj.$Name) {
+        return $Obj.$Name
+    }
+    return $Default
+}
+
+function Parse-IsoUtc {
+    param($Value, [datetime]$FallbackUtc)
+    if ($null -eq $Value -or [string]::IsNullOrWhiteSpace([string]$Value)) { return $FallbackUtc }
+    try {
+        if ($Value -is [DateTimeOffset]) { return $Value.UtcDateTime }
+        if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+        return [DateTimeOffset]::Parse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+    } catch { return $FallbackUtc }
+}
+
+function Clear-AgyExpiredDoneTasks {
+    param([string]$QueueDir = '', [int]$RetentionDays = 7)
+    $doneDir = Join-Path (Resolve-AgyTasksQueueDir $QueueDir) 'done'
+    if (-not (Test-Path -LiteralPath $doneDir)) { return 0 }
+    $cutoff = (Get-Date).ToUniversalTime().AddDays(-[math]::Abs($RetentionDays))
+    $removed = 0
+    foreach ($file in @(Get-ChildItem -LiteralPath $doneDir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $stampUtc = $file.LastWriteTimeUtc
+        try {
+            $data = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            $stampUtc = Parse-IsoUtc (Get-JsonProp $data 'completedAt' '') $file.LastWriteTimeUtc
+        } catch { }
+        if ($stampUtc -lt $cutoff) {
+            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+            $removed++
+        }
+    }
+    return $removed
+}
+
+function Get-AgyOpenTasks {
+    param(
+        [string]$QueueDir = '',
+        [string]$Trigger = '',
+        [switch]$IncludeExpired,
+        [ValidateSet('Newest', 'Oldest')][string]$SortOrder = 'Newest'
+    )
+    $openDir = Join-Path (Resolve-AgyTasksQueueDir $QueueDir) 'open'
+    if (-not (Test-Path -LiteralPath $openDir)) { return @() }
+    $nowUtc = (Get-Date).ToUniversalTime()
+    $trigFilter = $Trigger.Trim().ToLowerInvariant()
+    $items = New-Object System.Collections.Generic.List[object]
+
+    foreach ($file in @(Get-ChildItem -LiteralPath $openDir -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        try {
+            $d = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            Write-Warning "[agy-tasks] Skipping invalid JSON: $($file.FullName)"
+            continue
+        }
+        $trigs = @(@(Get-JsonProp $d 'triggers' @()) | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() } | Where-Object { $_ })
+        if ($trigFilter -and -not ($trigs -contains $trigFilter)) { continue }
+
+        $expRaw = Get-JsonProp $d 'expiresAt' $null
+        if (-not $IncludeExpired -and $null -ne $expRaw -and -not [string]::IsNullOrWhiteSpace([string]$expRaw)) {
+            if ((Parse-IsoUtc $expRaw $nowUtc.AddYears(1)) -lt $nowUtc) { continue }
+        }
+        $sortUtc = Parse-IsoUtc (Get-JsonProp $d 'createdAt' '') $file.LastWriteTimeUtc
+        $items.Add([pscustomobject]@{
+            Path           = $file.FullName
+            Id             = [string](Get-JsonProp $d 'id' $file.BaseName)
+            Title          = [string](Get-JsonProp $d 'title' (Get-JsonProp $d 'label' $file.BaseName))
+            Triggers       = @($trigs)
+            DedupeKey      = [string](Get-JsonProp $d 'dedupeKey' '')
+            Command        = [string](Get-JsonProp $d 'command' '')
+            Cwd            = [string](Get-JsonProp $d 'cwd' '')
+            Prompt         = [string](Get-JsonProp $d 'prompt' '')
+            ConversationId = [string](Get-JsonProp $d 'conversationId' '')
+            CreatedAt      = [string](Get-JsonProp $d 'createdAt' '')
+            ExpiresAt      = if ($null -ne $expRaw) { [string]$expRaw } else { '' }
+            AgeMinutes     = [math]::Round(($nowUtc - $sortUtc).TotalMinutes, 1)
+            SortTime       = $sortUtc
+        })
+    }
+
+    if ($SortOrder -eq 'Oldest') {
+        return @($items.ToArray() | Sort-Object -Property SortTime)
+    }
+    return @($items.ToArray() | Sort-Object -Property SortTime -Descending)
+}
+
+function Add-AgyTask {
+    param(
+        [string]$QueueDir = '',
+        [Parameter(Mandatory)][string]$Title,
+        [Parameter(Mandatory)][string[]]$Triggers,
+        [string]$Command = '',
+        [string]$Cwd = '',
+        [string]$Prompt = '',
+        [string]$DedupeKey = '',
+        [string]$ConversationId = '',
+        [double]$ExpiresHours = 0
+    )
+    $normTrigs = @($Triggers | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } | Select-Object -Unique)
+    if ($normTrigs.Count -eq 0) { throw 'At least one trigger is required.' }
+
+    $root = Resolve-AgyTasksQueueDir $QueueDir
+    $openDir = Join-Path $root 'open'
+    New-Item -ItemType Directory -Path $openDir -Force | Out-Null
+
+    if (-not [string]::IsNullOrWhiteSpace($DedupeKey)) {
+        foreach ($existing in @(Get-AgyOpenTasks -QueueDir $root -IncludeExpired)) {
+            if ($existing.DedupeKey -and $existing.DedupeKey.Equals($DedupeKey, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Remove-Item -LiteralPath $existing.Path -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    $now = [DateTimeOffset]::Now
+    $id = "$($now.ToString('yyyyMMdd-HHmmss-fff'))-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+    $expiresAt = if ($ExpiresHours -gt 0) { $now.AddHours($ExpiresHours).ToString('o') } else { $null }
+    $obj = [ordered]@{
+        id             = $id
+        title          = $Title
+        triggers       = @($normTrigs)
+        dedupeKey      = $DedupeKey
+        command        = $Command
+        cwd            = $Cwd
+        prompt         = $Prompt
+        conversationId = $ConversationId
+        createdAt      = $now.ToString('o')
+        expiresAt      = $expiresAt
+    }
+    $path = Join-Path $openDir "$id.json"
+    Write-Utf8NoBom -Path $path -Text ($obj | ConvertTo-Json -Depth 5)
+    Clear-AgyExpiredDoneTasks -QueueDir $root | Out-Null
+    return [pscustomobject]@{ Id = $id; Path = $path; Title = $Title; Triggers = $normTrigs; DedupeKey = $DedupeKey }
+}
+
+function Complete-AgyTask {
+    param(
+        [string]$QueueDir = '',
+        [Parameter(Mandatory)][string]$IdOrKey,
+        [string]$CompletedBy = 'chat',
+        [string]$Outcome = '',
+        [ValidateSet('done', 'cancelled')][string]$Status = 'done'
+    )
+    $root = Resolve-AgyTasksQueueDir $QueueDir
+    $doneDir = Join-Path $root 'done'
+    $completed = New-Object System.Collections.Generic.List[string]
+    foreach ($t in @(Get-AgyOpenTasks -QueueDir $root -IncludeExpired)) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($t.Path)
+        $match = $t.Id.Equals($IdOrKey, [System.StringComparison]::OrdinalIgnoreCase) -or
+                 $base.Equals($IdOrKey, [System.StringComparison]::OrdinalIgnoreCase) -or
+                 ($t.DedupeKey -and $t.DedupeKey.Equals($IdOrKey, [System.StringComparison]::OrdinalIgnoreCase))
+        if (-not $match) { continue }
+
+        New-Item -ItemType Directory -Path $doneDir -Force | Out-Null
+        $payload = [ordered]@{
+            id             = $t.Id
+            title          = $t.Title
+            triggers       = @($t.Triggers)
+            dedupeKey      = $t.DedupeKey
+            command        = $t.Command
+            cwd            = $t.Cwd
+            prompt         = $t.Prompt
+            conversationId = $t.ConversationId
+            createdAt      = $t.CreatedAt
+            status         = $Status
+            completedAt    = [DateTimeOffset]::Now.ToString('o')
+            completedBy    = $CompletedBy
+            outcome        = $Outcome
+        }
+        $dest = Join-Path $doneDir ([System.IO.Path]::GetFileName($t.Path))
+        Write-Utf8NoBom -Path $dest -Text ($payload | ConvertTo-Json -Depth 5)
+        Remove-Item -LiteralPath $t.Path -Force -ErrorAction SilentlyContinue
+        $completed.Add($t.Id)
+    }
+    Clear-AgyExpiredDoneTasks -QueueDir $root | Out-Null
+    return @($completed.ToArray())
+}
+
+function Clear-AgyOpenTasks {
+    param([string]$QueueDir = '', [string]$Trigger = '')
+    $root = Resolve-AgyTasksQueueDir $QueueDir
+    $trig = $Trigger.Trim().ToLowerInvariant()
+    $count = 0
+    foreach ($t in @(Get-AgyOpenTasks -QueueDir $root -IncludeExpired)) {
+        if (-not $trig) {
+            Remove-Item -LiteralPath $t.Path -Force -ErrorAction SilentlyContinue
+            $count++
+            continue
+        }
+        if (-not ($t.Triggers -contains $trig)) { continue }
+        $remaining = @($t.Triggers | Where-Object { $_ -ne $trig })
+        if ($remaining.Count -eq 0) {
+            Remove-Item -LiteralPath $t.Path -Force -ErrorAction SilentlyContinue
+        } else {
+            $data = Get-Content -LiteralPath $t.Path -Raw -Encoding UTF8 | ConvertFrom-Json
+            $data.triggers = @($remaining)
+            Write-Utf8NoBom -Path $t.Path -Text ($data | ConvertTo-Json -Depth 5)
+        }
+        $count++
+    }
+    return $count
+}
+
+Export-ModuleMember -Function Resolve-AgyTasksQueueDir, Clear-AgyExpiredDoneTasks, Get-AgyOpenTasks, Add-AgyTask, Complete-AgyTask, Clear-AgyOpenTasks

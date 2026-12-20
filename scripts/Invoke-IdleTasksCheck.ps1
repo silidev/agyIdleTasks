@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'NativeSensors.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'TaskQueue.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'JsonTaskQueue.psm1') -Force
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $config = Get-AgyIdleTasksConfig -RepoRoot $repoRoot
@@ -12,13 +13,18 @@ if (-not [bool]$config.enabled) {
     exit 0
 }
 
-$tasksPath = [string]$config.tasksFilePath
-if ([string]::IsNullOrWhiteSpace($tasksPath) -or -not (Test-Path -LiteralPath $tasksPath)) {
-    exit 0
+$useJsonQueue = -not [string]::IsNullOrWhiteSpace([string]$config.tasksQueueDir) -or [string]::IsNullOrWhiteSpace([string]$config.tasksFilePath)
+if ($useJsonQueue) {
+    $queueDir = Resolve-AgyTasksQueueDir -QueueDir ([string]$config.tasksQueueDir)
+    $openTasks = @(Get-AgyOpenTasks -QueueDir $queueDir -Trigger 'idle' -SortOrder 'Oldest')
+} else {
+    $tasksPath = [string]$config.tasksFilePath
+    if (-not (Test-Path -LiteralPath $tasksPath)) {
+        exit 0
+    }
+    $openTasks = @(Get-OpenIdleTasks -Path $tasksPath)
 }
 
-# Fast-path: exit with 0 overhead when there are no open tasks.
-$openTasks = @(Get-OpenIdleTasks -Path $tasksPath)
 if ($openTasks.Count -eq 0) {
     exit 0
 }
@@ -122,14 +128,27 @@ if ([bool]$config.dryRun) {
 
 $returnCheckScript = Join-Path $PSScriptRoot 'Test-UserReturned.ps1'
 $notifyFlag = if ([bool]$config.notifyOnPause) { ' -Notify' } else { '' }
-$doneTasksPath = Join-Path (Split-Path -Parent $tasksPath) "$([System.IO.Path]::GetFileNameWithoutExtension($tasksPath))-done.md"
-$prompt = @"
+if ($useJsonQueue) {
+    $openDir = Join-Path $queueDir 'open'
+    $prompt = @"
+Process the open tasks in "$openDir" that contain "idle" in their `triggers` array, oldest first.
+Before starting each task (and before each subsequent task), run:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$returnCheckScript"$notifyFlag
+If that command exits with a non-zero exit code (the user returned to the PC), stop immediately without starting the next task.
+After completing each task, mark it done across all triggers using:
+agy-task done <id> -By idle -Outcome "<brief outcome>"
+(which moves it to done\ and prunes done\ entries older than 7 days).
+"@
+} else {
+    $doneTasksPath = Join-Path (Split-Path -Parent $tasksPath) "$([System.IO.Path]::GetFileNameWithoutExtension($tasksPath))-done.md"
+    $prompt = @"
 Process the open tasks (`- [ ] ...` under `## Offen` / `## Open`) in "$tasksPath" one by one.
 Before starting each task (and before each subsequent task), run:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$returnCheckScript"$notifyFlag
 If that command exits with a non-zero exit code (the user returned to the PC), stop immediately without starting the next task.
 After completing a task, remove it from "$tasksPath", append it as `- [x] (YYYY-MM-DD) ...` (with today's date and a brief outcome) to "$doneTasksPath", and delete any entries in "$doneTasksPath" older than 7 days.
 "@
+}
 
 try {
     Write-AgyIdleLog -Message "Starting agy run: tasks=$($decision.TaskCount) idle=$($decision.IdleMin)m audio=$($decision.AudioPeak)" -MaxLines ([int]$config.logMaxLines)

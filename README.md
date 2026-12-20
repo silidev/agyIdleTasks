@@ -8,7 +8,7 @@ Many background or research tasks are easiest to queue up and let Antigravity ha
 
 ## How It Works
 
-1. Add tasks as `- [ ] <task>` under `## Offen` (or `## Open`) in your configured `tasksFilePath` Markdown file.
+1. Add tasks to your configured `tasksQueueDir` (`%LOCALAPPDATA%\agy-tasks\open\*.json`, with `"idle"` in `triggers`) or legacy `tasksFilePath` Markdown file.
 2. A lightweight Windows Scheduled Task checks every 2 minutes with zero AI token usage:
    - Are there open tasks?
    - Is the Windows session unlocked?
@@ -19,7 +19,7 @@ Many background or research tasks are easiest to queue up and let Antigravity ha
 
 ## Setup
 
-1. Copy `config.example.json` to `config.json` and set `tasksFilePath` to your Markdown queue file.
+1. Copy `config.example.json` to `config.json` (defaults to `tasksQueueDir = "%LOCALAPPDATA%\\agy-tasks"`, or set `tasksFilePath` for legacy Markdown).
 2. Install the Scheduled Task:
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Install-Task.ps1"
