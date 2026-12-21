@@ -195,6 +195,19 @@ function Test-JsonTaskQueue {
         Add-AgyTask -QueueDir $qDir -Title 'Fresh trigger' -Triggers @('c') -Command 'echo fresh' | Out-Null
         Assert-Equals -TestName 'Test-JsonQueue_ExpiredOpenRemovedOnAdd' -Expected $false -Actual (Test-Path -LiteralPath $expiredOpenPath)
 
+        # Project build/switch cleanup removes matching c-entries, strips c from multi-trigger, keeps other projects
+        $projBuild = Add-AgyTask -QueueDir $qDir -Title 'DemoApp test-build (1.0)' -Triggers @('c') -Command 'echo build' -Cwd 'L:\Proj\DemoApp' -DedupeKey 'demoapp-test-build'
+        $projSwitch = Add-AgyTask -QueueDir $qDir -Title 'DemoApp switch-dev' -Triggers @('c') -Command 'echo switch' -Cwd 'L:\Proj\DemoApp'
+        $projDual = Add-AgyTask -QueueDir $qDir -Title 'DemoApp dual' -Triggers @('c', 'idle') -Cwd 'L:\Proj\DemoApp'
+        $otherProj = Add-AgyTask -QueueDir $qDir -Title 'OtherApp switch-dev' -Triggers @('c') -Command 'echo other' -Cwd 'L:\Proj\OtherApp'
+        $cleaned = @(Clear-AgyProjectBuildTasks -QueueDir $qDir -ProjectName 'DemoApp' -ProjectDir 'L:\Proj\DemoApp' -Trigger 'c')
+        Assert-Equals -TestName 'Test-JsonQueue_ProjectCleanup_Count' -Expected 3 -Actual $cleaned.Count
+        Assert-Equals -TestName 'Test-JsonQueue_ProjectCleanup_BuildRemoved' -Expected $false -Actual (Test-Path -LiteralPath $projBuild.Path)
+        Assert-Equals -TestName 'Test-JsonQueue_ProjectCleanup_SwitchRemoved' -Expected $false -Actual (Test-Path -LiteralPath $projSwitch.Path)
+        Assert-Equals -TestName 'Test-JsonQueue_ProjectCleanup_OtherKept' -Expected $true -Actual (Test-Path -LiteralPath $otherProj.Path)
+        $dualAfter = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'idle' | Where-Object { $_.Id -eq $projDual.Id })
+        Assert-Equals -TestName 'Test-JsonQueue_ProjectCleanup_DualKeptIdle' -Expected 1 -Actual $dualAfter.Count
+
         # Expired done cleanup (>7 days)
         $doneDir = Join-Path $qDir 'done'
         $oldFile = Join-Path $doneDir 'old-task.json'

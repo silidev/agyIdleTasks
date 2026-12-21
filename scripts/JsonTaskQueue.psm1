@@ -235,6 +235,58 @@ function Complete-AgyTask {
     return @($completed.ToArray())
 }
 
+function Clear-AgyProjectBuildTasks {
+    param(
+        [string]$QueueDir = '',
+        [string]$ProjectName = '',
+        [string]$ProjectDir = '',
+        [string]$Trigger = 'c',
+        [string]$CompletedBy = 'build-cleanup',
+        [string]$Outcome = 'Superseded by build/switch'
+    )
+    $normProj = $ProjectName.Trim()
+    $normDir = $ProjectDir.Trim().TrimEnd('\', '/')
+    $trig = $Trigger.Trim().ToLowerInvariant()
+    if (-not $normProj -and -not $normDir) { return @() }
+
+    $root = Resolve-AgyTasksQueueDir $QueueDir
+    $removed = New-Object System.Collections.Generic.List[string]
+    foreach ($t in @(Get-AgyOpenTasks -QueueDir $root -IncludeExpired)) {
+        if ($trig -and -not ($t.Triggers -contains $trig)) { continue }
+
+        $matched = $false
+        if ($normDir) {
+            $exCwd = $t.Cwd.Trim().TrimEnd('\', '/')
+            if ($exCwd -and $exCwd.Equals($normDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $matched = $true
+            }
+        }
+        if (-not $matched -and $normProj) {
+            if ($t.Title.Equals($normProj, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $t.Title.StartsWith("$normProj ", [System.StringComparison]::OrdinalIgnoreCase) -or
+                ($t.DedupeKey -and $t.DedupeKey.StartsWith("$normProj-", [System.StringComparison]::OrdinalIgnoreCase))) {
+                $matched = $true
+            }
+        }
+        if (-not $matched) { continue }
+
+        if ($trig) {
+            $remaining = @($t.Triggers | Where-Object { $_ -ne $trig })
+            if ($remaining.Count -gt 0) {
+                $data = Get-Content -LiteralPath $t.Path -Raw -Encoding UTF8 | ConvertFrom-Json
+                $data.triggers = @($remaining)
+                Write-Utf8NoBom -Path $t.Path -Text ($data | ConvertTo-Json -Depth 5)
+                $removed.Add($t.Id)
+                continue
+            }
+        }
+
+        $done = @(Complete-AgyTask -QueueDir $root -IdOrKey $t.Id -CompletedBy $CompletedBy -Outcome $Outcome -Status 'cancelled')
+        foreach ($id in $done) { $removed.Add($id) }
+    }
+    return @($removed.ToArray())
+}
+
 function Clear-AgyOpenTasks {
     param([string]$QueueDir = '', [string]$Trigger = '')
     $root = Resolve-AgyTasksQueueDir $QueueDir
@@ -260,4 +312,4 @@ function Clear-AgyOpenTasks {
     return $count
 }
 
-Export-ModuleMember -Function Resolve-AgyTasksQueueDir, Clear-AgyExpiredDoneTasks, Clear-AgyExpiredOpenTasks, Get-AgyOpenTasks, Add-AgyTask, Complete-AgyTask, Clear-AgyOpenTasks
+Export-ModuleMember -Function Resolve-AgyTasksQueueDir, Clear-AgyExpiredDoneTasks, Clear-AgyExpiredOpenTasks, Get-AgyOpenTasks, Add-AgyTask, Complete-AgyTask, Clear-AgyProjectBuildTasks, Clear-AgyOpenTasks
