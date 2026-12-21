@@ -102,6 +102,53 @@ function Get-AgyOpenTasks {
     return @($items.ToArray() | Sort-Object -Property SortTime -Descending)
 }
 
+function Clear-AgyExpiredOpenTasks {
+    param([string]$QueueDir = '')
+    $nowUtc = (Get-Date).ToUniversalTime()
+    $removed = 0
+    foreach ($existing in @(Get-AgyOpenTasks -QueueDir $QueueDir -IncludeExpired)) {
+        if (-not [string]::IsNullOrWhiteSpace($existing.ExpiresAt)) {
+            if ((Parse-IsoUtc $existing.ExpiresAt $nowUtc.AddYears(1)) -lt $nowUtc) {
+                Remove-Item -LiteralPath $existing.Path -Force -ErrorAction SilentlyContinue
+                $removed++
+            }
+        }
+    }
+    return $removed
+}
+
+function Remove-AgyDuplicateOpenTasks {
+    param(
+        [string]$QueueDir = '',
+        [string]$DedupeKey = '',
+        [string]$Command = '',
+        [string]$Cwd = ''
+    )
+    $normCmd = $Command.Trim()
+    $normCwd = $Cwd.Trim().TrimEnd('\', '/')
+    $removed = 0
+    foreach ($existing in @(Get-AgyOpenTasks -QueueDir $QueueDir -IncludeExpired)) {
+        $isDup = $false
+        if (-not [string]::IsNullOrWhiteSpace($DedupeKey)) {
+            if ($existing.DedupeKey -and $existing.DedupeKey.Equals($DedupeKey, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $isDup = $true
+            }
+        } elseif (-not [string]::IsNullOrWhiteSpace($normCmd)) {
+            $exCmd = $existing.Command.Trim()
+            $exCwd = $existing.Cwd.Trim().TrimEnd('\', '/')
+            if ($exCmd.Equals($normCmd, [System.StringComparison]::OrdinalIgnoreCase) -and
+                $exCwd.Equals($normCwd, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $isDup = $true
+            }
+        }
+        if ($isDup) {
+            Remove-Item -LiteralPath $existing.Path -Force -ErrorAction SilentlyContinue
+            $removed++
+        }
+    }
+    return $removed
+}
+
 function Add-AgyTask {
     param(
         [string]$QueueDir = '',
@@ -121,13 +168,8 @@ function Add-AgyTask {
     $openDir = Join-Path $root 'open'
     New-Item -ItemType Directory -Path $openDir -Force | Out-Null
 
-    if (-not [string]::IsNullOrWhiteSpace($DedupeKey)) {
-        foreach ($existing in @(Get-AgyOpenTasks -QueueDir $root -IncludeExpired)) {
-            if ($existing.DedupeKey -and $existing.DedupeKey.Equals($DedupeKey, [System.StringComparison]::OrdinalIgnoreCase)) {
-                Remove-Item -LiteralPath $existing.Path -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
+    Clear-AgyExpiredOpenTasks -QueueDir $root | Out-Null
+    Remove-AgyDuplicateOpenTasks -QueueDir $root -DedupeKey $DedupeKey -Command $Command -Cwd $Cwd | Out-Null
 
     $now = [DateTimeOffset]::Now
     $id = "$($now.ToString('yyyyMMdd-HHmmss-fff'))-$([guid]::NewGuid().ToString('N').Substring(0, 6))"
@@ -218,4 +260,4 @@ function Clear-AgyOpenTasks {
     return $count
 }
 
-Export-ModuleMember -Function Resolve-AgyTasksQueueDir, Clear-AgyExpiredDoneTasks, Get-AgyOpenTasks, Add-AgyTask, Complete-AgyTask, Clear-AgyOpenTasks
+Export-ModuleMember -Function Resolve-AgyTasksQueueDir, Clear-AgyExpiredDoneTasks, Clear-AgyExpiredOpenTasks, Get-AgyOpenTasks, Add-AgyTask, Complete-AgyTask, Clear-AgyOpenTasks

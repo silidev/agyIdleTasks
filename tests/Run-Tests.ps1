@@ -171,6 +171,30 @@ function Test-JsonTaskQueue {
         Assert-Equals -TestName 'Test-JsonQueue_ClearC_KeptIdle' -Expected 1 -Actual $remIdle.Count
         Assert-Equals -TestName 'Test-JsonQueue_ClearC_KeptIdleId' -Expected $multi.Id -Actual $remIdle[0].Id
 
+        # Implicit dedupe by Command + Cwd when DedupeKey is empty
+        $cmd1 = Add-AgyTask -QueueDir $qDir -Title 'Switch v1' -Triggers @('c') -Command 'echo switch' -Cwd 'C:\repo'
+        $cmd2 = Add-AgyTask -QueueDir $qDir -Title 'Switch v2' -Triggers @('c') -Command 'echo switch' -Cwd 'C:\repo\'
+        $cmdOtherCwd = Add-AgyTask -QueueDir $qDir -Title 'Switch other' -Triggers @('c') -Command 'echo switch' -Cwd 'C:\other'
+        $cAfterDedupe = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'c')
+        Assert-Equals -TestName 'Test-JsonQueue_CmdDedupeCount' -Expected 2 -Actual $cAfterDedupe.Count
+        Assert-Equals -TestName 'Test-JsonQueue_CmdDedupeKeptNewest' -Expected $true -Actual (($cAfterDedupe | ForEach-Object { $_.Id }) -contains $cmd2.Id)
+        Assert-Equals -TestName 'Test-JsonQueue_CmdDedupeRemovedOld' -Expected $false -Actual (Test-Path -LiteralPath $cmd1.Path)
+        Assert-Equals -TestName 'Test-JsonQueue_CmdDedupeDiffCwdKept' -Expected $true -Actual (Test-Path -LiteralPath $cmdOtherCwd.Path)
+
+        # Expired open tasks are physically removed on Add-AgyTask
+        $expiredOpenPath = Join-Path $qDir 'open\expired-open.json'
+        $expiredOpenJson = @{
+            id        = 'expired-open'
+            title     = 'Old expired'
+            triggers  = @('c')
+            command   = 'echo old'
+            createdAt = [DateTimeOffset]::Now.AddDays(-2).ToString('o')
+            expiresAt = [DateTimeOffset]::Now.AddHours(-1).ToString('o')
+        } | ConvertTo-Json
+        [System.IO.File]::WriteAllText($expiredOpenPath, $expiredOpenJson, (New-Object System.Text.UTF8Encoding $false))
+        Add-AgyTask -QueueDir $qDir -Title 'Fresh trigger' -Triggers @('c') -Command 'echo fresh' | Out-Null
+        Assert-Equals -TestName 'Test-JsonQueue_ExpiredOpenRemovedOnAdd' -Expected $false -Actual (Test-Path -LiteralPath $expiredOpenPath)
+
         # Expired done cleanup (>7 days)
         $doneDir = Join-Path $qDir 'done'
         $oldFile = Join-Path $doneDir 'old-task.json'
