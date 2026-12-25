@@ -133,7 +133,8 @@ function Remove-AgyDuplicateOpenTasks {
             if ($existing.DedupeKey -and $existing.DedupeKey.Equals($DedupeKey, [System.StringComparison]::OrdinalIgnoreCase)) {
                 $isDup = $true
             }
-        } elseif (-not [string]::IsNullOrWhiteSpace($normCmd)) {
+        }
+        if (-not $isDup -and -not [string]::IsNullOrWhiteSpace($normCmd)) {
             $exCmd = $existing.Command.Trim()
             $exCwd = $existing.Cwd.Trim().TrimEnd('\', '/')
             if ($exCmd.Equals($normCmd, [System.StringComparison]::OrdinalIgnoreCase) -and
@@ -312,4 +313,34 @@ function Clear-AgyOpenTasks {
     return $count
 }
 
-Export-ModuleMember -Function Resolve-AgyTasksQueueDir, Clear-AgyExpiredDoneTasks, Clear-AgyExpiredOpenTasks, Get-AgyOpenTasks, Add-AgyTask, Complete-AgyTask, Clear-AgyProjectBuildTasks, Clear-AgyOpenTasks
+function Resolve-AgyTaskSelection {
+    <#
+    .SYNOPSIS
+        Parses a user selection string (e.g. "1 3", "2,4", "1;3+2") into ordered unique 1-based indices.
+        Returns an empty array if input is empty or any token is invalid or out of range.
+    #>
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$InputText,
+        [Parameter(Mandatory)][int]$MaxIndex
+    )
+    if ($MaxIndex -lt 1 -or [string]::IsNullOrWhiteSpace($InputText)) {
+        return @()
+    }
+    $tokens = @($InputText.Trim() -split '[\s,;+]+' | Where-Object { $_ -ne '' })
+    if ($tokens.Count -eq 0) {
+        return @()
+    }
+    $result = New-Object System.Collections.Generic.List[int]
+    foreach ($tok in $tokens) {
+        $idx = 0
+        if (-not [int]::TryParse($tok, [ref]$idx) -or $idx -lt 1 -or $idx -gt $MaxIndex) {
+            return @()
+        }
+        if (-not $result.Contains($idx)) {
+            $result.Add($idx)
+        }
+    }
+    return @($result.ToArray())
+}
+
+Export-ModuleMember -Function Resolve-AgyTasksQueueDir, Clear-AgyExpiredDoneTasks, Clear-AgyExpiredOpenTasks, Get-AgyOpenTasks, Add-AgyTask, Complete-AgyTask, Clear-AgyProjectBuildTasks, Clear-AgyOpenTasks, Resolve-AgyTaskSelection

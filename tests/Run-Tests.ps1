@@ -181,6 +181,28 @@ function Test-JsonTaskQueue {
         Assert-Equals -TestName 'Test-JsonQueue_CmdDedupeRemovedOld' -Expected $false -Actual (Test-Path -LiteralPath $cmd1.Path)
         Assert-Equals -TestName 'Test-JsonQueue_CmdDedupeDiffCwdKept' -Expected $true -Actual (Test-Path -LiteralPath $cmdOtherCwd.Path)
 
+        # Same Command + Cwd with different non-empty DedupeKeys still dedupes
+        $diffKey1 = Add-AgyTask -QueueDir $qDir -Title 'Build v1' -Triggers @('c') -Command 'echo same-build' -Cwd 'C:\proj' -DedupeKey 'proj-v1'
+        $diffKey2 = Add-AgyTask -QueueDir $qDir -Title 'Build v2' -Triggers @('c') -Command 'echo same-build' -Cwd 'C:\proj\' -DedupeKey 'proj-v2'
+        $diffKeyOpen = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'c' | Where-Object { $_.Command -eq 'echo same-build' })
+        Assert-Equals -TestName 'Test-JsonQueue_DiffKeySameCmd_Count' -Expected 1 -Actual $diffKeyOpen.Count
+        Assert-Equals -TestName 'Test-JsonQueue_DiffKeySameCmd_KeptNewest' -Expected $diffKey2.Id -Actual $diffKeyOpen[0].Id
+        Assert-Equals -TestName 'Test-JsonQueue_DiffKeySameCmd_RemovedOld' -Expected $false -Actual (Test-Path -LiteralPath $diffKey1.Path)
+
+        # Same Command + Cwd where one has DedupeKey and the other has empty DedupeKey
+        $mixKey1 = Add-AgyTask -QueueDir $qDir -Title 'Mix v1' -Triggers @('c') -Command 'echo mix-cmd' -Cwd 'C:\mix' -DedupeKey 'mix-key'
+        $mixKey2 = Add-AgyTask -QueueDir $qDir -Title 'Mix v2' -Triggers @('c') -Command 'echo mix-cmd' -Cwd 'C:\mix'
+        $mixOpen = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'c' | Where-Object { $_.Command -eq 'echo mix-cmd' })
+        Assert-Equals -TestName 'Test-JsonQueue_MixKeySameCmd_Count' -Expected 1 -Actual $mixOpen.Count
+        Assert-Equals -TestName 'Test-JsonQueue_MixKeySameCmd_KeptNewest' -Expected $mixKey2.Id -Actual $mixOpen[0].Id
+        Assert-Equals -TestName 'Test-JsonQueue_MixKeySameCmd_RemovedOld' -Expected $false -Actual (Test-Path -LiteralPath $mixKey1.Path)
+
+        # Prompt-only tasks (Command = '') with different DedupeKeys do NOT dedupe each other
+        $p1 = Add-AgyTask -QueueDir $qDir -Title 'Prompt 1' -Triggers @('idle') -Prompt 'do 1' -DedupeKey 'prompt-1'
+        $p2 = Add-AgyTask -QueueDir $qDir -Title 'Prompt 2' -Triggers @('idle') -Prompt 'do 2' -DedupeKey 'prompt-2'
+        $pOpen = @(Get-AgyOpenTasks -QueueDir $qDir -Trigger 'idle' | Where-Object { $_.DedupeKey -in @('prompt-1', 'prompt-2') })
+        Assert-Equals -TestName 'Test-JsonQueue_PromptOnlyDiffKeysKept' -Expected 2 -Actual $pOpen.Count
+
         # Expired open tasks are physically removed on Add-AgyTask
         $expiredOpenPath = Join-Path $qDir 'open\expired-open.json'
         $expiredOpenJson = @{
@@ -222,11 +244,31 @@ function Test-JsonTaskQueue {
     }
 }
 
+function Test-ResolveAgyTaskSelection {
+    $s1 = @(Resolve-AgyTaskSelection -InputText '2' -MaxIndex 4)
+    Assert-Equals -TestName 'Test-Select_Single' -Expected '2' -Actual ($s1 -join ',')
+
+    $s2 = @(Resolve-AgyTaskSelection -InputText '3 1' -MaxIndex 4)
+    Assert-Equals -TestName 'Test-Select_SpaceOrder' -Expected '3,1' -Actual ($s2 -join ',')
+
+    $s3 = @(Resolve-AgyTaskSelection -InputText '2, 4;1+3' -MaxIndex 4)
+    Assert-Equals -TestName 'Test-Select_MixedSeparators' -Expected '2,4,1,3' -Actual ($s3 -join ',')
+
+    $s4 = @(Resolve-AgyTaskSelection -InputText '2 1 2' -MaxIndex 4)
+    Assert-Equals -TestName 'Test-Select_DedupeOrder' -Expected '2,1' -Actual ($s4 -join ',')
+
+    Assert-Equals -TestName 'Test-Select_OutOfRange' -Expected 0 -Actual (@(Resolve-AgyTaskSelection -InputText '1 5' -MaxIndex 4)).Count
+    Assert-Equals -TestName 'Test-Select_Zero' -Expected 0 -Actual (@(Resolve-AgyTaskSelection -InputText '0' -MaxIndex 4)).Count
+    Assert-Equals -TestName 'Test-Select_InvalidToken' -Expected 0 -Actual (@(Resolve-AgyTaskSelection -InputText '1 foo' -MaxIndex 4)).Count
+    Assert-Equals -TestName 'Test-Select_Empty' -Expected 0 -Actual (@(Resolve-AgyTaskSelection -InputText '' -MaxIndex 4)).Count
+}
+
 Test-GetOpenIdleTasks
 Test-ShouldRunIdleTasksBranches
 Test-IdleAlertThresholds
 Test-ConfigLoads
 Test-JsonTaskQueue
+Test-ResolveAgyTaskSelection
 
 Write-Output "Tests finished: Passed=$($script:Passed), Failed=$($script:Failed)"
 if ($script:Failed -gt 0) {
