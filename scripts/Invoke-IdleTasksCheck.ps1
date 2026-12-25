@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'NativeSensors.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'TaskQueue.psm1') -Force
-Import-Module (Join-Path $PSScriptRoot 'JsonTaskQueue.psm1') -Force
+Import-Module 'L:\Dropbox\Prog\antigravity\agent-continue\scripts\JsonTaskQueue.psm1' -Force
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $config = Get-AgyIdleTasksConfig -RepoRoot $repoRoot
