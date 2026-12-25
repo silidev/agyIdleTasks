@@ -148,7 +148,7 @@ function Invoke-IdleCommandTask {
             $pushed = $true
         }
         Write-AgyIdleLog -Message "Running command task (0 tokens): $($Task.Id) :: $($Task.Title)" -MaxLines $LogMaxLines
-        & cmd.exe /d /c $Task.Command *> $null
+        Invoke-AgyTaskCommand -Command $Task.Command -SuppressOutput
         $cmdExit = $LASTEXITCODE
     } catch {
         $cmdExit = 1
