@@ -127,10 +127,27 @@ function Test-ConfigLoads {
     Assert-Equals -TestName 'Test-Config_AllowLocked' -Expected $true -Actual ([bool]$cfg.allowWhenLocked)
 }
 
+function Test-SplitIdleTasksByExecutionMode {
+    $mixed = @(
+        [pscustomobject]@{ Id = '1'; Command = 'echo hi'; Prompt = '' },
+        [pscustomobject]@{ Id = '2'; Command = ''; Prompt = 'do ai stuff' },
+        [pscustomobject]@{ Id = '3'; Command = '   '; Prompt = 'whitespace cmd' }
+    )
+    $resMixed = Split-IdleTasksByExecutionMode -Tasks $mixed
+    Assert-Equals -TestName 'Test-Split_CommandCount' -Expected 1 -Actual @($resMixed.CommandTasks).Count
+    Assert-Equals -TestName 'Test-Split_PromptCount' -Expected 2 -Actual @($resMixed.PromptTasks).Count
+    Assert-Equals -TestName 'Test-Split_CommandId' -Expected '1' -Actual $resMixed.CommandTasks[0].Id
+
+    $resEmpty = Split-IdleTasksByExecutionMode -Tasks @()
+    Assert-Equals -TestName 'Test-Split_EmptyCommand' -Expected 0 -Actual @($resEmpty.CommandTasks).Count
+    Assert-Equals -TestName 'Test-Split_EmptyPrompt' -Expected 0 -Actual @($resEmpty.PromptTasks).Count
+}
+
 Test-GetOpenIdleTasks
 Test-ShouldRunIdleTasksBranches
 Test-IdleAlertThresholds
 Test-ConfigLoads
+Test-SplitIdleTasksByExecutionMode
 
 Write-Output "Tests finished: Passed=$($script:Passed), Failed=$($script:Failed)"
 if ($script:Failed -gt 0) {

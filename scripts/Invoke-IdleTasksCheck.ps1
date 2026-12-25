@@ -128,10 +128,58 @@ if ([bool]$config.dryRun) {
 
 $returnCheckScript = Join-Path $PSScriptRoot 'Test-UserReturned.ps1'
 $notifyFlag = if ([bool]$config.notifyOnPause) { ' -Notify' } else { '' }
-if ($useJsonQueue) {
-    $openDir = Join-Path $queueDir 'open'
-    $prompt = @"
-Process the open tasks in "$openDir" that contain "idle" in their `triggers` array, oldest first.
+$split = if ($useJsonQueue) {
+    Split-IdleTasksByExecutionMode -Tasks $openTasks
+} else {
+    [pscustomobject]@{ CommandTasks = @(); PromptTasks = @($openTasks) }
+}
+
+function Invoke-IdleCommandTask {
+    param(
+        [Parameter(Mandatory)]$Task,
+        [Parameter(Mandatory)][string]$QueueDir,
+        [Parameter(Mandatory)][int]$LogMaxLines
+    )
+    $pushed = $false
+    $cmdExit = 0
+    try {
+        if ($Task.Cwd -and (Test-Path -LiteralPath $Task.Cwd)) {
+            Push-Location -LiteralPath $Task.Cwd
+            $pushed = $true
+        }
+        Write-AgyIdleLog -Message "Running command task (0 tokens): $($Task.Id) :: $($Task.Title)" -MaxLines $LogMaxLines
+        & cmd.exe /d /c $Task.Command *> $null
+        $cmdExit = $LASTEXITCODE
+    } catch {
+        $cmdExit = 1
+        Write-AgyIdleLog -Message "Command task error ($($Task.Id)): $($_.Exception.Message)" -MaxLines $LogMaxLines
+    } finally {
+        if ($pushed) { Pop-Location }
+    }
+    $status = if ($cmdExit -eq 0) { 'done' } else { 'cancelled' }
+    Complete-AgyTask -QueueDir $QueueDir -IdOrKey $Task.Id -CompletedBy 'idle-cmd' -Outcome "exit=$cmdExit" -Status $status | Out-Null
+    Write-AgyIdleLog -Message "Finished command task $($Task.Id) (exit=$cmdExit, status=$status)." -MaxLines $LogMaxLines
+}
+
+$shouldStop = $false
+try {
+    foreach ($cmdTask in @($split.CommandTasks)) {
+        $returnArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $returnCheckScript)
+        if ([bool]$config.notifyOnPause) { $returnArgs += '-Notify' }
+        & powershell.exe @returnArgs *> $null
+        if ($LASTEXITCODE -ne 0) {
+            Write-AgyIdleLog -Message 'User returned before command task; stopping.' -MaxLines ([int]$config.logMaxLines)
+            $shouldStop = $true
+            break
+        }
+        Invoke-IdleCommandTask -Task $cmdTask -QueueDir $queueDir -LogMaxLines ([int]$config.logMaxLines)
+    }
+
+    if (-not $shouldStop -and @($split.PromptTasks).Count -gt 0) {
+        if ($useJsonQueue) {
+            $openDir = Join-Path $queueDir 'open'
+            $prompt = @"
+Process the open tasks in "$openDir" that contain "idle" in their `triggers` array AND have no non-empty `command` field, oldest first.
 Before starting each task (and before each subsequent task), run:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$returnCheckScript"$notifyFlag
 If that command exits with a non-zero exit code (the user returned to the PC), stop immediately without starting the next task.
@@ -139,34 +187,34 @@ After completing each task, mark it done across all triggers using:
 agy-task done <id> -By idle -Outcome "<brief outcome>"
 (which moves it to done\ and prunes done\ entries older than 7 days).
 "@
-} else {
-    $doneTasksPath = Join-Path (Split-Path -Parent $tasksPath) "$([System.IO.Path]::GetFileNameWithoutExtension($tasksPath))-done.md"
-    $prompt = @"
+        } else {
+            $doneTasksPath = Join-Path (Split-Path -Parent $tasksPath) "$([System.IO.Path]::GetFileNameWithoutExtension($tasksPath))-done.md"
+            $prompt = @"
 Process the open tasks (`- [ ] ...` under `## Offen` / `## Open`) in "$tasksPath" one by one.
 Before starting each task (and before each subsequent task), run:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$returnCheckScript"$notifyFlag
 If that command exits with a non-zero exit code (the user returned to the PC), stop immediately without starting the next task.
 After completing a task, remove it from "$tasksPath", append it as `- [x] (YYYY-MM-DD) ...` (with today's date and a brief outcome) to "$doneTasksPath", and delete any entries in "$doneTasksPath" older than 7 days.
 "@
-}
+        }
 
-try {
-    Write-AgyIdleLog -Message "Starting agy run: tasks=$($decision.TaskCount) idle=$($decision.IdleMin)m audio=$($decision.AudioPeak)" -MaxLines ([int]$config.logMaxLines)
-    $agyArgs = @('--print', '--mode', [string]$config.agyMode)
-    if ([bool]$config.dangerouslySkipPermissions) {
-        $agyArgs += '--dangerously-skip-permissions'
-    }
-    if (-not [string]::IsNullOrWhiteSpace([string]$config.agyModel)) {
-        $agyArgs += @('--model', [string]$config.agyModel)
-    }
-    $agyArgs += $prompt
+        Write-AgyIdleLog -Message "Starting agy run: promptTasks=$(@($split.PromptTasks).Count) idle=$($decision.IdleMin)m audio=$($decision.AudioPeak)" -MaxLines ([int]$config.logMaxLines)
+        $agyArgs = @('--print', '--mode', [string]$config.agyMode)
+        if ([bool]$config.dangerouslySkipPermissions) {
+            $agyArgs += '--dangerously-skip-permissions'
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$config.agyModel)) {
+            $agyArgs += @('--model', [string]$config.agyModel)
+        }
+        $agyArgs += $prompt
 
-    $output = & ([string]$config.agyCommand) @agyArgs 2>&1
-    $exitCode = $LASTEXITCODE
-    Write-AgyIdleLog -Message "Finished agy run (exit=$exitCode)." -MaxLines ([int]$config.logMaxLines)
-    if ($exitCode -ne 0 -and $output) {
-        $snippet = (($output | Select-Object -First 5) -join ' | ')
-        Write-AgyIdleLog -Message "agy output: $snippet" -MaxLines ([int]$config.logMaxLines)
+        $output = & ([string]$config.agyCommand) @agyArgs 2>&1
+        $exitCode = $LASTEXITCODE
+        Write-AgyIdleLog -Message "Finished agy run (exit=$exitCode)." -MaxLines ([int]$config.logMaxLines)
+        if ($exitCode -ne 0 -and $output) {
+            $snippet = (($output | Select-Object -First 5) -join ' | ')
+            Write-AgyIdleLog -Message "agy output: $snippet" -MaxLines ([int]$config.logMaxLines)
+        }
     }
 } finally {
     Invoke-WithStateLock -Action {

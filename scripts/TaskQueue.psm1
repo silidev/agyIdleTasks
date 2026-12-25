@@ -75,4 +75,30 @@ function Test-ShouldRunIdleTasks {
     return [pscustomobject]@{ ShouldRun = $true; Reason = 'ready' }
 }
 
-Export-ModuleMember -Function Get-OpenIdleTasks, Test-ShouldRunIdleTasks
+function Split-IdleTasksByExecutionMode {
+    <#
+    .SYNOPSIS
+    Partitions JSON queue tasks into zero-token direct CommandTasks and AI PromptTasks.
+    #>
+    param([AllowEmptyCollection()][object[]]$Tasks = @())
+
+    $commandTasks = New-Object System.Collections.Generic.List[object]
+    $promptTasks = New-Object System.Collections.Generic.List[object]
+
+    foreach ($task in @($Tasks)) {
+        if ($null -eq $task) { continue }
+        $cmd = if ($task.PSObject.Properties.Name -contains 'Command') { [string]$task.Command } else { '' }
+        if (-not [string]::IsNullOrWhiteSpace($cmd)) {
+            $commandTasks.Add($task)
+        } else {
+            $promptTasks.Add($task)
+        }
+    }
+
+    return [pscustomobject]@{
+        CommandTasks = @($commandTasks.ToArray())
+        PromptTasks  = @($promptTasks.ToArray())
+    }
+}
+
+Export-ModuleMember -Function Get-OpenIdleTasks, Test-ShouldRunIdleTasks, Split-IdleTasksByExecutionMode
